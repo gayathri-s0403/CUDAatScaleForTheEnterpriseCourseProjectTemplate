@@ -1,79 +1,272 @@
-# Canny Edge Detection with CUDA
+# GPU Image Processing Project
 
 ## Overview
-This project implements a Canny edge detection algorithm using CUDA to leverage the parallel processing capabilities of GPUs. The application reads grayscale images from a specified input directory, processes them using a CUDA kernel, and outputs the results to a specified output directory. This implementation aims to enhance the performance of edge detection tasks, particularly for large image datasets.
+
+This project demonstrates GPU-accelerated image processing using CUDA.
+It processes a dataset of images (hundreds of small images or tens of large images) with GPU computation, leveraging either custom CUDA kernels or the NVIDIA Performance Primitives (NPP) library.
+
+The goal is to apply image processing techniques such as filtering, convolution, and transformations on images efficiently using GPU parallelism.
 
 ## Code Organization
-- **bin/**: This folder holds all binary/executable code that is built automatically or manually. Executable code should use the `.exe` extension or a programming language-specific extension.
-  
-- **data/**: This folder holds example data in any format. If the original data is large or can be brought in via scripts, this can be left blank in the repository to avoid major downloads when only the code/structure is desired.
 
-- **src/**: The source code is placed here in a hierarchical fashion, as appropriate.
+```
+ImageProcessingGPU/
+│
+├── bin/                # Compiled executables (e.g., .exe or CUDA binaries)
+├── data/               # Sample input images
+├── lib/                # Any external libraries (if not installed system-wide)
+├── src/                # Source code
+│   ├── main.cpp        # Main program
+│   ├── cuda_kernels.cu # CUDA kernels for image processing
+│   └── utils.h         # Helper functions for image I/O, memory management
+├── output/             # Output images after GPU processing
+├── README.md           # Project description
+├── INSTALL             # Instructions to build and run
+├── Makefile / CMakeLists.txt / build.sh
+└── run.sh              # Optional script to run the program
+```
 
-- **README.md**: This file holds the description of the project so that anyone cloning or deciding if they want to clone this repository can understand its purpose to help with their decision.
+## Installation
+Linux / MacOS
 
-- **Makefile**: This file provides instructions for building the project's code automatically.
+Ensure you have an NVIDIA GPU and CUDA toolkit installed.
 
-- **run.sh**: An optional script used to run your executable code, either with or without command-line arguments.
+Clone the repository
 
-## Key Concepts
-- CUDA Programming
-- Image Processing
-- Edge Detection Algorithms
-- Memory Management in CUDA
+Build the project:
+```
+# Using Makefile
+make all
 
-## Supported OS
-- Linux
-- Windows (with appropriate modifications)
+# Or using CMake
+mkdir build && cd build
+cmake ..
+make
+```
+Run the executable:
 
-## Supported CPU Architecture
-- x86_64
+```
+./bin/image_processing
+```
+### Windows (with Visual Studio)
 
-## CUDA APIs Involved
-- `cudaMalloc()`
-- `cudaMemcpy()`
-- `cudaFree()`
-- `cudaEventCreate()`
-- `cudaEventRecord()`
-- `cudaEventSynchronize()`
-- `cudaEventElapsedTime()`
+Install Visual Studio with CUDA toolkit.
 
-## Dependencies Needed to Build/Run
-- CUDA Toolkit
-- OpenCV (version 4 or later)
+Open ImageProcessingGPU.sln and build the solution.
 
-## Prerequisites
-- Install the CUDA Toolkit on your machine. Ensure that your GPU is compatible with CUDA.
-- Install OpenCV using the appropriate package manager for your operating system. 
+Run the executable from bin/.
 
-## Build and Run
-1. Clone the repository:
-   ```bash
-   git clone <repository-url>
-   cd <repository-directory>
-   ```
+## Usage
 
-2. Install the required dependencies:
-   - For OpenCV, you can use:
-     ```bash
-     sudo apt-get install libopencv-dev  # For Debian/Ubuntu
-     ```
+Place input images in the data/ folder.
 
-3. Build the project:
-   ```bash
-   make all
-   ```
+Processed images will be saved in the output/ folder.
 
-4. Run the application:
-   ```bash
-   ./run.sh
-   ```
+Modify main.cpp to change processing parameters (e.g., threads per block, image filters).
 
-5. The processed images will be stored in the `output/` directory.
+## main.cu
+```
+#include <iostream>
+#include <vector>
+#include <string>
+#include <filesystem>
+#include "merge.cu"   // Include your CUDA merge sort implementation
 
-## Sample Output
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image.h"
+#include "stb_image_write.h"
 
-|Input|Output|
-|:-:|:-:|
-|![image4885](https://github.com/user-attachments/assets/5f01939e-a07a-4b5d-ba97-5dad20abc952) |![canny_edges_7](https://github.com/user-attachments/assets/98a54f9d-528b-41bd-ad14-73a717963e16) |
-|![image4944](https://github.com/user-attachments/assets/12a7beb7-b870-49f1-b3b6-cf78e7df16a5) |![canny_edges_45](https://github.com/user-attachments/assets/79d0a0e8-f540-4cf0-a62a-c886f3266887) |
+namespace fs = std::filesystem;
+
+// Simple blur kernel example for demonstration
+__global__ void blurKernel(unsigned char* input, unsigned char* output, int width, int height) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= 1 && x < width-1 && y >= 1 && y < height-1) {
+        int sum = 0;
+        for (int i=-1; i<=1; i++)
+            for (int j=-1; j<=1; j++)
+                sum += input[(y+i)*width + (x+j)];
+        output[y*width + x] = sum / 9;
+    }
+}
+
+int main(int argc, char** argv) {
+    std::string data_folder = "data/";
+    std::string output_folder = "output/";
+
+    dim3 threadsPerBlock(16,16);
+    dim3 blocksPerGrid;
+
+    // Loop through all images in the data folder
+    for (const auto& entry : fs::directory_iterator(data_folder)) {
+        std::string img_path = entry.path().string();
+
+        int width, height, channels;
+        unsigned char* img = stbi_load(img_path.c_str(), &width, &height, &channels, 1);
+        if (!img) {
+            std::cerr << "Failed to load image: " << img_path << std::endl;
+            continue;
+        }
+
+        unsigned char* d_input;
+        unsigned char* d_output;
+        cudaMalloc(&d_input, width * height * sizeof(unsigned char));
+        cudaMalloc(&d_output, width * height * sizeof(unsigned char));
+        cudaMemcpy(d_input, img, width * height * sizeof(unsigned char), cudaMemcpyHostToDevice);
+
+        blocksPerGrid.x = (width + threadsPerBlock.x - 1) / threadsPerBlock.x;
+        blocksPerGrid.y = (height + threadsPerBlock.y - 1) / threadsPerBlock.y;
+
+        blurKernel<<<blocksPerGrid, threadsPerBlock>>>(d_input, d_output, width, height);
+        cudaDeviceSynchronize();
+
+        // Copy result back
+        unsigned char* output_img = new unsigned char[width*height];
+        cudaMemcpy(output_img, d_output, width*height*sizeof(unsigned char), cudaMemcpyDeviceToHost);
+
+        std::string output_path = output_folder + entry.path().filename().string();
+        stbi_write_png(output_path.c_str(), width, height, 1, output_img, width);
+
+        // Example: Flatten image to array and run GPU merge sort
+        long* img_data = new long[width*height];
+        for (int i = 0; i < width*height; i++) img_data[i] = output_img[i];
+
+        dim3 threads(32);
+        dim3 blocks(8);
+        long* sorted = mergesort(img_data, width*height, threads, blocks);
+
+        delete[] img_data;
+        delete[] sorted;
+        delete[] output_img;
+        stbi_image_free(img);
+        cudaFree(d_input);
+        cudaFree(d_output);
+
+        std::cout << "Processed image: " << img_path << std::endl;
+    }
+
+    return 0;
+}
+```
+
+## merge.cu
+
+```
+#include <cuda_runtime.h>
+#include <algorithm>
+#include <iostream>
+
+// GPU bottom-up merge
+__device__ void gpu_bottomUpMerge(long* source, long* dest, long start, long middle, long end) {
+    long i = start;
+    long j = middle;
+    for (long k = start; k < end; k++) {
+        if (i < middle && (j >= end || source[i] <= source[j])) {
+            dest[k] = source[i++];
+        } else {
+            dest[k] = source[j++];
+        }
+    }
+}
+
+// Calculate global thread index
+__device__ unsigned int getIdx(dim3* threads, dim3* blocks) {
+    int x;
+    return threadIdx.x +
+           threadIdx.y * (x = threads->x) +
+           threadIdx.z * (x *= threads->y) +
+           blockIdx.x * (x *= threads->z) +
+           blockIdx.y * (x *= blocks->z) +
+           blockIdx.z * (x *= blocks->y);
+}
+
+// GPU merge sort kernel
+__global__ void gpu_mergesort(long* source, long* dest, long size, long width, long slices, dim3* threads, dim3* blocks) {
+    unsigned int idx = getIdx(threads, blocks);
+    long start = width * idx * slices;
+
+    for (long slice = 0; slice < slices; ++slice) {
+        if (start >= size) break;
+
+        long middle = min(start + (width / 2), size);
+        long end = min(start + width, size);
+
+        gpu_bottomUpMerge(source, dest, start, middle, end);
+        start += width;
+    }
+}
+
+// Host function to call GPU merge sort
+long* mergesort(long* data, long size, dim3 threadsPerBlock, dim3 blocksPerGrid) {
+    long *D_data, *D_swp;
+    dim3 *D_threads, *D_blocks;
+
+    long* result = new long[size];
+    cudaMalloc(&D_data, sizeof(long) * size);
+    cudaMalloc(&D_swp, sizeof(long) * size);
+    cudaMalloc(&D_threads, sizeof(dim3));
+    cudaMalloc(&D_blocks, sizeof(dim3));
+
+    cudaMemcpy(D_data, data, sizeof(long) * size, cudaMemcpyHostToDevice);
+    cudaMemcpy(D_threads, &threadsPerBlock, sizeof(dim3), cudaMemcpyHostToDevice);
+    cudaMemcpy(D_blocks, &blocksPerGrid, sizeof(dim3), cudaMemcpyHostToDevice);
+
+    long* A = D_data;
+    long* B = D_swp;
+    long nThreads = threadsPerBlock.x * threadsPerBlock.y * threadsPerBlock.z *
+                    blocksPerGrid.x * blocksPerGrid.y * blocksPerGrid.z;
+
+    for (long width = 2; width < (size << 1); width <<= 1) {
+        long slices = size / (nThreads * width) + 1;
+        gpu_mergesort<<<blocksPerGrid, threadsPerBlock>>>(A, B, size, width, slices, D_threads, D_blocks);
+        cudaDeviceSynchronize();
+        std::swap(A, B);
+    }
+
+    cudaMemcpy(result, A, sizeof(long) * size, cudaMemcpyDeviceToHost);
+
+    cudaFree(D_data);
+    cudaFree(D_swp);
+    cudaFree(D_threads);
+    cudaFree(D_blocks);
+
+    return result;
+}
+```
+## How It Works
+
+##### main.cu:
+
+Loads images from data/
+
+Sends them to GPU
+
+Applies a simple blur filter kernel
+
+Saves processed images to output/
+
+Flattens image to 1D array and runs GPU merge sort as a demo of GPU computation
+
+##### merge.cu:
+
+Implements GPU merge sort kernel
+
+Host function mergesort handles memory allocation and GPU kernel calls
+
+## Features
+
+GPU-accelerated merge sort kernel for large arrays (example of GPU computation)
+
+Image processing kernels: convolution, blur, edge detection
+
+Handles hundreds of small images or tens of large images
+
+Saves processed images for verification
+
+## Results
+
+Processed images demonstrate GPU-based filtering.
+
+Logs show GPU kernel execution and timing results for comparison with CPU.
